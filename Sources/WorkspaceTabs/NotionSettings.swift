@@ -61,8 +61,8 @@ struct NotionLibrarySettings:View {
         }
         .alert(L("保存したタブへ戻しますか？"),isPresented:Binding(get:{restore != nil},set:{if !$0 {restore=nil}})) {
             Button(L("キャンセル"),role:.cancel){restore=nil}
-            Button(L("置き換えて復元")) {if let row=restore {perform{let backup=try await library.readSnapshot(row.id);try library.store?.replaceWithBackup(backup);library.message=L("タブを復元しました。")}};restore=nil}
-            Button(L("今の構成に追加")) {if let row=restore {perform{let backup=try await library.readSnapshot(row.id);try library.store?.importBackup(backup);library.message=L("保存した構成を追加しました。")}};restore=nil}
+            Button(L("置き換えて復元")) {if let row=restore {perform{let backup=try await library.readSnapshot(row.id);try library.store?.replaceWithBackup(backup);library.message=L("タブを復元しました。")+library.missingIconsNote}};restore=nil}
+            Button(L("今の構成に追加")) {if let row=restore {perform{let backup=try await library.readSnapshot(row.id);try library.store?.importBackup(backup);library.message=L("保存した構成を追加しました。")+library.missingIconsNote}};restore=nil}
         } message:{Text(L("置き換え：現在のタブを閉じて保存時の状態に戻します。未送信の入力は失われます。追加：保存時のアプリタブとログイン環境を今の構成に足します（リンクルールは無効状態）。どちらもショートカット・言語などの設定は保存時の値になり、Notionと同期しているお気に入りはそのまま残します。別のMacではサイトへの再ログインが必要です。"))}
         .sheet(isPresented:$manageConnections,onDismiss:{pat="";identity=nil}) {
             VStack(spacing:0) {

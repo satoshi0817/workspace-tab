@@ -8,6 +8,14 @@ import CryptoKit
     @Published var busy=false
     @Published var message=""
     @Published var snapshots:[NotionSnapshotRow]=[]
+    /// Images from the last snapshot read that could not be fetched.
+    var missingIcons=0
+    /// Downloads an attached file from its temporary Notion URL. Replaced in checks.
+    var fetchFile:(URL)async throws->Data = {url in
+        let (data,response)=try await URLSession.shared.data(from:url)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else{throw URLError(.badServerResponse)}
+        return data
+    }
     weak var store:BrowserStore?
     let client:NotionClient
     private let credentials:((String)throws->String)?

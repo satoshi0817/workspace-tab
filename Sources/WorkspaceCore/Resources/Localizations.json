@@ -4642,5 +4642,13 @@
   "Tabs DBを作成しました。プライベートの「Workspace Tabs Backup」ページにあります。": {
     "en": "Tabs database created. It is in the private “Workspace Tabs Backup” page.",
     "ko": "Tabs DB를 만들었습니다. 비공개 “Workspace Tabs Backup” 페이지에 있습니다."
+  },
+  "画像をNotionにアップロードできませんでした": {
+    "en": "Could not upload images to Notion",
+    "ko": "이미지를 Notion에 업로드하지 못했습니다"
+  },
+  "画像{0}件を取得できなかったため、標準のアイコンにしました。": {
+    "en": "{0} images could not be downloaded, so the default icons are used.",
+    "ko": "이미지 {0}개를 가져오지 못해 기본 아이콘으로 표시합니다."
   }
 }

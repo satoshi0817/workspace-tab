@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 import WorkspaceCore
 
 actor CloudFixture:NotionRequesting {
@@ -39,7 +40,13 @@ actor TabsFixture:NotionRequesting {
     var rows:[String:JSONObject]=[:]
     var bodies:[String:[JSONObject]]=[:]
     var failNextRowUpdate=false
+    var files:[String:Data]=[:]
+    var uploads=0
     func failRowUpdate(){failNextRowUpdate=true}
+    func uploadCount()->Int {uploads}
+    func imageCount(_ page:String)->Int {bodies[page]?.filter{$0["type"] as? String == "image"}.count ?? 0}
+    func dropFiles(){files=[:]}
+    func file(_ id:String)throws->Data {guard let data=files[id] else{throw URLError(.fileDoesNotExist)};return data}
     func setRow(_ id:String,_ row:JSONObject){rows[id]=row}
     func blockCount(_ page:String)->Int {bodies[page]?.count ?? 0}
     func request(token:String,method:String,endpoint:String,body:JSONObject?) async throws->JSONObject {
@@ -60,13 +67,28 @@ actor TabsFixture:NotionRequesting {
             }
             return row
         }
+        if endpoint == "/file_uploads",method == "POST" {uploads += 1;return ["id":UUID().uuidString.lowercased(),"status":"pending"]}
+        if endpoint.hasPrefix("/file_uploads/"),endpoint.hasSuffix("/send") {
+            let id=String(endpoint.dropFirst(14).dropLast(5))
+            files[id]=Data(base64Encoded:body?["bytes"] as? String ?? "")
+            return ["id":id,"status":"uploaded"]
+        }
         if endpoint.hasPrefix("/blocks/") {
             let rest=endpoint.dropFirst(8)
             if method == "DELETE" {let id=String(rest);for key in bodies.keys {bodies[key]?.removeAll{$0["id"] as? String == id}};return ["id":id]}
             let page=String(rest.prefix{$0 != "/"})
             if method == "PATCH" {
                 // Notion returns block IDs in either form; the reader must not depend on it.
-                let added=(body?["children"] as? [JSONObject] ?? []).map{block->JSONObject in var block=block;block["id"]=UUID().uuidString.replacingOccurrences(of:"-",with:"");return block}
+                let added=(body?["children"] as? [JSONObject] ?? []).map{block->JSONObject in
+                    var block=block;block["id"]=UUID().uuidString.replacingOccurrences(of:"-",with:"")
+                    // Notion turns an attached upload into a file with a temporary URL.
+                    if block["type"] as? String == "image" {
+                        let image=object(block,"image"),upload=object(image,"file_upload")["id"] as! String
+                        precondition(files[upload] != nil,"Only sent uploads can be attached")
+                        block["image"]=["type":"file","file":["url":"https://files.test/\(upload)"],"caption":image["caption"] ?? []]
+                    }
+                    return block
+                }
                 bodies[page,default:[]] += added
                 return ["results":added]
             }
@@ -155,6 +177,10 @@ actor TabsFixture:NotionRequesting {
         let wid=store.session.workspaces[0].id
         for index in 0..<600 {store.session.workspaces[0].pages.append(BrowserPage(url:"https://example.com/tabs/\(index)/"+String(repeating:"a",count:300)))}
         store.session.workspaces[0].name="Before"
+        let drawn=NSImage(size:NSSize(width:64,height:64),flipped:false){rect in NSColor.systemTeal.setFill();rect.fill();return true}
+        let iconName=store.saveIcon(drawn)!
+        store.session.workspaces[0].iconFile=iconName
+        manager.fetchFile={url in try await fixture.file(url.lastPathComponent)}
         var local=FavoriteLink(title:"Local only",url:"https://example.com/local",workspaceID:wid)
         var synced=FavoriteLink(title:"Synced",url:"https://example.com/synced",workspaceID:wid);synced.notionSourceID="db";synced.notionPageID="p"
         store.session.favorites=[local,synced]
@@ -166,6 +192,9 @@ actor TabsFixture:NotionRequesting {
         var snapshot=try await manager.readSnapshot(pageID)
         let size=try JSONEncoder().encode(snapshot).count
         precondition(size>160_000 && firstBlocks>1,"Snapshots larger than the old 160KB property limit are stored across body blocks")
+        let iconBytes=try Data(contentsOf:store.directory.appendingPathComponent("Icons").appendingPathComponent(iconName))
+        let firstUploads=await fixture.uploadCount()
+        precondition(snapshot.icons[iconName] == iconBytes && firstUploads == 1 && manager.missingIcons == 0,"Images are attached to the page and come back byte for byte")
         precondition(snapshot.session.workspaces[0].pages.count == 601 && snapshot.session.favorites?.map(\.title) == ["Local only"] && snapshot.preferences?.sites?.first?.zoom == 1.5,"Snapshot carries open tabs, this Mac's favorites and site settings")
         store.session.workspaces[0].name="After"
         await fixture.failRowUpdate()
@@ -176,7 +205,8 @@ actor TabsFixture:NotionRequesting {
         try await manager.saveTabs()
         snapshot=try await manager.readSnapshot(pageID)
         let finalBlocks=await fixture.blockCount(pageID)
-        precondition(snapshot.session.workspaces[0].name == "After" && finalBlocks == firstBlocks,"The next save completes and removes earlier and unfinished copies")
+        let finalImages=await fixture.imageCount(pageID),finalUploads=await fixture.uploadCount()
+        precondition(snapshot.session.workspaces[0].name == "After" && finalBlocks == firstBlocks && finalImages == 1 && finalUploads == 1,"The next save completes, reuses the unchanged image and removes earlier and unfinished copies")
         // Restore on another Mac that has its own synced favorite.
         let other=BrowserStore(directory:root.appendingPathComponent("mac-b"))
         defer{other.shutdown()}
@@ -187,6 +217,11 @@ actor TabsFixture:NotionRequesting {
         precondition(other.session.workspaces.map(\.name) == ["After"] && other.session.workspaces[0].pages.count == 601,"Replacing restores the saved app tabs and open tabs")
         precondition(Set(other.favorites.map(\.title)) == ["Their synced","Local only"],"Replacing keeps Notion-synced favorites and swaps in the saved local ones")
         precondition(other.sites.values.first{$0.profileID == profile}?.zoom == 1.5,"Replacing restores site settings for the saved login environment")
+        let restoredIcon=other.session.workspaces[0].iconFile
+        precondition(restoredIcon.map{FileManager.default.fileExists(atPath:other.directory.appendingPathComponent("Icons").appendingPathComponent($0).path)} == true,"Replacing restores the app tab image from the attachment")
+        await fixture.dropFiles()
+        let withoutImages=try await manager.readSnapshot(pageID)
+        precondition(manager.missingIcons == 1 && withoutImages.icons.isEmpty && withoutImages.session.workspaces[0].name == "After","An image that cannot be downloaded does not block the restore")
         // Rows written by earlier versions keep the whole snapshot in the property.
         var legacyBackup=snapshot;legacyBackup.preferences=nil;legacyBackup.icons=[:];legacyBackup.session.favorites=nil
         for i in legacyBackup.session.workspaces.indices {legacyBackup.session.workspaces[i].pages=Array(legacyBackup.session.workspaces[i].pages.prefix(1));legacyBackup.session.workspaces[i].selectedPageID=legacyBackup.session.workspaces[i].pages[0].id}
@@ -196,6 +231,6 @@ actor TabsFixture:NotionRequesting {
         await fixture.setRow(legacyID,["id":legacyID,"parent":["data_source_id":fixture.source],"properties":["Snapshot":["type":"rich_text","rich_text":NotionLibrary.pieces(legacyText).flatMap{NotionLibrary.text($0)}]]])
         let legacy=try await manager.readSnapshot(legacyID)
         precondition(legacy.session.workspaces[0].name == "After" && legacy.preferences == nil,"Snapshots saved by earlier versions still restore")
-        print("PASS Notion tab snapshots: over 160KB, interrupted saves, cleanup, cross-Mac replace, legacy rows")
+        print("PASS Notion tab snapshots: over 160KB, attached images, interrupted saves, cleanup, cross-Mac replace, legacy rows")
     }
 }

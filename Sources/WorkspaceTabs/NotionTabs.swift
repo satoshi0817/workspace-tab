@@ -21,6 +21,7 @@ extension NotionLibrary {
         state.tabSourceID=sid;state.tabTokenID=tokenID;state.tabDatabaseURL=database?["url"] as? String ?? input
         state.tabPageID=nil;state.lastTabDigest=nil;state.tabWriteUncertain=false;try persist()
     }
+    var missingIconsNote:String {missingIcons == 0 ? "":L("画像\(missingIcons)件を取得できなかったため、標準のアイコンにしました。")}
     func createTabDatabase(tokenID:String)async throws {
         let secret=try token(tokenID)
         let created=try await setup.createTabs(token:secret,title:"Workspace Tabs Backup")
@@ -65,7 +66,11 @@ extension NotionLibrary {
     }
     /// Snapshots live in code blocks in the row's page body. The Snapshot property holds this manifest,
     /// written only after the body is complete, so a save that stops half way never changes what a restore reads.
-    struct SnapshotManifest:Codable {var format=2;var bytes:Int;var sha256:String;var blocks:[String]}
+    /// `icons` maps each image name in the snapshot to the SHA-256 of an image block attached to the same page.
+    struct SnapshotManifest:Codable {var format=2;var bytes:Int;var sha256:String;var blocks:[String];var icons:[String:String]?=nil}
+    static let iconMarker="Workspace Tabs icon "
+    static let iconLimit=5_000_000
+    static func sha256(_ data:Data)->String {SHA256.hash(data:data).map{String(format:"%02x",$0)}.joined()}
     static let snapshotMarker="Workspace Tabs snapshot"
     static let snapshotLimit=10_000_000
     nonisolated static let textPiece=1800, piecesPerBlock=40, blocksPerRequest=3
@@ -78,16 +83,23 @@ extension NotionLibrary {
     private func rowProperties(_ snapshot:String)->JSONObject {
         ["Name":["title":Self.text(state.deviceName)],"Device":["rich_text":Self.text(state.deviceID)],"Snapshot":["rich_text":Self.pieces(snapshot).flatMap{Self.text($0)}],"Updated":["date":["start":ISO8601DateFormatter().string(from:Date())]]]
     }
-    /// The snapshot code blocks in a row's body, in page order, with their text.
-    private func snapshotBlocks(page:String,secret:String)async throws->[(id:String,text:String)] {
-        var result:[(id:String,text:String)]=[];var pagination=NotionPagination()
+    /// The blocks this app wrote to a row's body: snapshot text in page order, and attached images by hash.
+    struct BodyBlocks {var code:[(id:String,text:String)]=[];var images:[(id:String,sha:String,url:String?)]=[]}
+    func bodyBlocks(page:String,secret:String)async throws->BodyBlocks {
+        var result=BodyBlocks();var pagination=NotionPagination()
         repeat {
             var endpoint="/blocks/\(page)/children?page_size=100"
             if let cursor=pagination.cursor {endpoint += "&start_cursor="+cursor}
             for block in try pagination.consume(try await client.request(token:secret,endpoint:endpoint)) {
-                let code=object(block,"code")
-                guard block["type"] as? String == "code",richText(code["caption"]) == Self.snapshotMarker,let id=block["id"] as? String else{continue}
-                result.append((id,richText(code["rich_text"])))
+                guard let id=block["id"] as? String else{continue}
+                if block["type"] as? String == "code" {
+                    let code=object(block,"code")
+                    if richText(code["caption"]) == Self.snapshotMarker {result.code.append((id,richText(code["rich_text"])))}
+                } else if block["type"] as? String == "image" {
+                    let image=object(block,"image"),caption=richText(image["caption"])
+                    guard caption.hasPrefix(Self.iconMarker) else{continue}
+                    result.images.append((id,String(caption.dropFirst(Self.iconMarker.count)),object(image,image["type"] as? String ?? "file")["url"] as? String))
+                }
             }
         } while pagination.cursor != nil
         return result
@@ -96,12 +108,17 @@ extension NotionLibrary {
         guard let store,let sid=state.tabSourceID,let tokenID=state.tabTokenID else{throw LVError(L("タブ保存用のDBを設定してください"))}
         let secret=try token(tokenID)
         try Self.validateTabSchema(try await client.request(token:secret,endpoint:"/data_sources/\(sid)"))
-        let backup=try Self.tabBackup(store:store,includePages:state.includePages)
+        var backup=try Self.tabBackup(store:store,includePages:state.includePages)
+        // Images are attached to the page instead of riding along as base64 in the text.
+        var iconHashes:[String:String]=[:],images:[String:Data]=[:]
+        for (name,bytes) in backup.icons where bytes.count<=Self.iconLimit {let hash=Self.sha256(bytes);iconHashes[name]=hash;images[hash]=bytes}
+        backup.icons=[:]
         let encoder=JSONEncoder();encoder.outputFormatting=[.sortedKeys]
         let data=try encoder.encode(backup)
         guard data.count<=Self.snapshotLimit,let payload=String(data:data,encoding:.utf8) else{throw LVError(L("タブ情報が保存上限10MBを超えました。画像やタブを減らしてください。"))}
-        let digest=SHA256.hash(data:data).map{String(format:"%02x",$0)}.joined()
-        if state.lastTabDigest == digest {return}
+        let digest=Self.sha256(data)
+        let stateDigest=Self.sha256(data+(try encoder.encode(iconHashes)))
+        if state.lastTabDigest == stateDigest {return}
         if state.tabPageID == nil {
             let rows=try await client.pages(token:secret,id:sid)
             let matches=rows.filter{richText(object(object($0,"properties"),"Device")["rich_text"]) == state.deviceID}
@@ -120,6 +137,19 @@ extension NotionLibrary {
             state.tabPageID=id;state.tabWriteUncertain=false;try persist()
         }
         let pageID=state.tabPageID!
+        // Images already on the page are reused by content, so unchanged images are never sent again.
+        let attached=Set(try await bodyBlocks(page:pageID,secret:secret).images.map(\.sha))
+        var imageBlocks:[JSONObject]=[]
+        for (hash,bytes) in images.sorted(by:{$0.key<$1.key}) where !attached.contains(hash) {
+            let upload=try await client.request(token:secret,method:"POST",endpoint:"/file_uploads",body:["mode":"single_part","filename":"\(hash.prefix(16)).png","content_type":"image/png"])
+            guard let uploadID=upload["id"] as? String else{throw LVError(L("画像をNotionにアップロードできませんでした"))}
+            _=try await client.upload(token:secret,id:uploadID,data:bytes,filename:"\(hash.prefix(16)).png",contentType:"image/png")
+            imageBlocks.append(["object":"block","type":"image","image":["type":"file_upload","file_upload":["id":uploadID],"caption":Self.text(Self.iconMarker+hash)]])
+        }
+        for batch in imageBlocks.chunked(50) {
+            let result=try await client.request(token:secret,method:"PATCH",endpoint:"/blocks/\(pageID)/children",body:["children":batch])
+            guard (result["results"] as? [JSONObject] ?? []).count == batch.count else{throw LVError(L("画像をNotionにアップロードできませんでした"))}
+        }
         let blocks=Self.pieces(payload).chunked(Self.piecesPerBlock).map {texts->JSONObject in
             ["object":"block","type":"code","code":["language":"json","caption":Self.text(Self.snapshotMarker),"rich_text":texts.flatMap{Self.text($0)}]]
         }
@@ -130,14 +160,16 @@ extension NotionLibrary {
             guard ids.count == batch.count else{throw LVError(L("タブの保存結果が確認できません"))}
             written += ids
         }
-        let manifest=String(data:try encoder.encode(SnapshotManifest(bytes:data.count,sha256:digest,blocks:written)),encoding:.utf8)!
+        let manifest=String(data:try encoder.encode(SnapshotManifest(bytes:data.count,sha256:digest,blocks:written,icons:iconHashes)),encoding:.utf8)!
         let result=try await client.request(token:secret,method:"PATCH",endpoint:"/pages/\(pageID)",body:["properties":rowProperties(manifest)])
         guard result["id"] as? String != nil else{throw LVError(L("タブの保存結果が確認できません"))}
-        state.lastTabDigest=digest;try persist()
-        // Earlier copies are now unused. If removing them fails, the next save clears them.
-        let keep=Set(written.map(Self.blockKey))
-        if let stale=try? await snapshotBlocks(page:pageID,secret:secret) {
-            for block in stale where !keep.contains(Self.blockKey(block.id)) {_=try? await client.request(token:secret,method:"DELETE",endpoint:"/blocks/\(block.id)")}
+        state.lastTabDigest=stateDigest;try persist()
+        // Earlier copies and images no longer used are removed. If that fails, the next save clears them.
+        let keep=Set(written.map(Self.blockKey)),keepImages=Set(iconHashes.values)
+        if let body=try? await bodyBlocks(page:pageID,secret:secret) {
+            var seen=Set<String>()
+            let stale=body.code.filter{!keep.contains(Self.blockKey($0.id))}.map(\.id)+body.images.filter{!keepImages.contains($0.sha) || !seen.insert($0.sha).inserted}.map(\.id)
+            for id in stale {_=try? await client.request(token:secret,method:"DELETE",endpoint:"/blocks/\(id)")}
         }
     }
     func listSnapshots()async throws {
@@ -169,12 +201,22 @@ extension NotionLibrary {
         guard var data=payload.data(using:.utf8),data.count<=160_000 else{throw LVError(L("保存データが不正です"))}
         if let manifest=try? JSONDecoder().decode(SnapshotManifest.self,from:data),manifest.format == 2 {
             guard manifest.bytes<=Self.snapshotLimit,!manifest.blocks.isEmpty else{throw LVError(L("保存データが不正です"))}
+            let body=try await bodyBlocks(page:id,secret:token(tid))
             var texts:[String:String]=[:]
-            for block in try await snapshotBlocks(page:id,secret:token(tid)) {texts[Self.blockKey(block.id)]=block.text}
+            for block in body.code {texts[Self.blockKey(block.id)]=block.text}
             let parts=manifest.blocks.compactMap{texts[Self.blockKey($0)]}
             guard parts.count == manifest.blocks.count else{throw LVError(L("保存データの一部がNotionにありません。保存し直してください。"))}
             data=Data(parts.joined().utf8)
-            guard data.count == manifest.bytes,SHA256.hash(data:data).map({String(format:"%02x",$0)}).joined() == manifest.sha256 else{throw LVError(L("保存データが不正です"))}
+            guard data.count == manifest.bytes,Self.sha256(data) == manifest.sha256 else{throw LVError(L("保存データが不正です"))}
+            var backup=try JSONDecoder().decode(BrowserBackup.self,from:data);_=try backup.session.validated()
+            // An image that cannot be fetched falls back to the default icon rather than blocking the restore.
+            missingIcons=0
+            for (name,hash) in manifest.icons ?? [:] {
+                guard let raw=body.images.first(where:{$0.sha == hash})?.url,let url=URL(string:raw),url.scheme == "https",
+                      let bytes=try? await fetchFile(url),bytes.count<=Self.iconLimit,Self.sha256(bytes) == hash else{missingIcons += 1;continue}
+                backup.icons[name]=bytes
+            }
+            return backup
         } else if payload.isEmpty {throw LVError(L("この行の保存はまだ完了していません。"))}
         let backup=try JSONDecoder().decode(BrowserBackup.self,from:data);_=try backup.session.validated()
         return backup
