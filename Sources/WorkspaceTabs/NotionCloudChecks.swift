@@ -67,9 +67,14 @@ actor TabsFixture:NotionRequesting {
             }
             return row
         }
-        if endpoint == "/file_uploads",method == "POST" {uploads += 1;return ["id":UUID().uuidString.lowercased(),"status":"pending"]}
+        if endpoint == "/file_uploads",method == "POST" {
+            // Like a workspace outside production: the upload has to go to the host Notion names.
+            uploads += 1;let id=UUID().uuidString.lowercased()
+            return ["id":id,"status":"pending","upload_url":"https://api-dev.notion.com/v1/file_uploads/\(id)/send"]
+        }
         if endpoint.hasPrefix("/file_uploads/"),endpoint.hasSuffix("/send") {
             let id=String(endpoint.dropFirst(14).dropLast(5))
+            precondition(body?["host"] as? String == "api-dev.notion.com","Uploads go to the upload_url host")
             files[id]=Data(base64Encoded:body?["bytes"] as? String ?? "")
             return ["id":id,"status":"uploaded"]
         }

@@ -47,6 +47,8 @@ struct NotionLibraryState:Codable {
     var tabSourceID:String?
     var tabTokenID:String?
     var tabDatabaseURL:String?
+    /// Name of the connected Tabs database, shown so it is clear which one backups go to.
+    var tabDatabaseTitle:String?
     var saveTabs=false
     var includePages=true
     var deviceID=UUID().uuidString

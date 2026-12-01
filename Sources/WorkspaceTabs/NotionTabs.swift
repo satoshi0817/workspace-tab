@@ -19,14 +19,23 @@ extension NotionLibrary {
         let ds=try await client.request(token:secret,endpoint:"/data_sources/\(sid)")
         try Self.validateTabSchema(ds)
         state.tabSourceID=sid;state.tabTokenID=tokenID;state.tabDatabaseURL=database?["url"] as? String ?? input
+        let title=richText(database?["title"] ?? ds["title"]).trimmingCharacters(in:.whitespacesAndNewlines)
+        state.tabDatabaseTitle=title.isEmpty ? nil:title
         state.tabPageID=nil;state.lastTabDigest=nil;state.tabWriteUncertain=false;try persist()
+    }
+    /// Looks up the name of a Tabs DB connected before names were remembered.
+    func refreshTabTitle()async {
+        guard state.tabDatabaseTitle == nil,let sid=state.tabSourceID,let tid=state.tabTokenID,let secret=try? token(tid),
+              let ds=try? await client.request(token:secret,endpoint:"/data_sources/\(sid)") else{return}
+        let title=richText(ds["title"]).trimmingCharacters(in:.whitespacesAndNewlines)
+        if !title.isEmpty {state.tabDatabaseTitle=title;save()}
     }
     var missingIconsNote:String {missingIcons == 0 ? "":L("画像\(missingIcons)件を取得できなかったため、標準のアイコンにしました。")}
     func createTabDatabase(tokenID:String)async throws {
         let secret=try token(tokenID)
         let created=try await setup.createTabs(token:secret,title:"Workspace Tabs Backup")
         try Self.validateTabSchema(try await client.request(token:secret,endpoint:"/data_sources/\(created.sourceId)"))
-        state.tabSourceID=created.sourceId;state.tabTokenID=tokenID;state.tabDatabaseURL=created.url
+        state.tabSourceID=created.sourceId;state.tabTokenID=tokenID;state.tabDatabaseURL=created.url;state.tabDatabaseTitle="Tabs（Workspace Tabs Backup）"
         state.tabPageID=nil;state.lastTabDigest=nil;state.tabWriteUncertain=false;try persist()
     }
     static func validateTabSchema(_ ds:JSONObject)throws {
@@ -143,7 +152,8 @@ extension NotionLibrary {
         for (hash,bytes) in images.sorted(by:{$0.key<$1.key}) where !attached.contains(hash) {
             let upload=try await client.request(token:secret,method:"POST",endpoint:"/file_uploads",body:["mode":"single_part","filename":"\(hash.prefix(16)).png","content_type":"image/png"])
             guard let uploadID=upload["id"] as? String else{throw LVError(L("画像をNotionにアップロードできませんでした"))}
-            _=try await client.upload(token:secret,id:uploadID,data:bytes,filename:"\(hash.prefix(16)).png",contentType:"image/png")
+            let sent=try await client.upload(token:secret,created:upload,data:bytes,filename:"\(hash.prefix(16)).png",contentType:"image/png")
+            guard sent["status"] as? String == "uploaded" else{throw LVError(L("画像をNotionにアップロードできませんでした"))}
             imageBlocks.append(["object":"block","type":"image","image":["type":"file_upload","file_upload":["id":uploadID],"caption":Self.text(Self.iconMarker+hash)]])
         }
         for batch in imageBlocks.chunked(50) {

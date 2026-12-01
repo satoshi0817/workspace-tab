@@ -74,21 +74,25 @@ actor NotionClient: NotionRequesting {
         throw LVError(L("Notion のアクセス制限に達しました。少し待って再試行してください"))
     }
     /// Sends a file's bytes to a file upload created with POST /file_uploads (multipart form data).
-    /// A test transport receives the bytes as base64 in a JSON body instead.
-    func upload(token:String,id:String,data:Data,filename:String,contentType:String)async throws->JSONObject {
-        guard !id.isEmpty,id.allSatisfy({$0.isHexDigit || $0 == "-"}) else{throw LVError(L("Notion APIのURLが無効です"))}
-        if let transport {return try await transport.request(token:token,method:"POST",endpoint:"/file_uploads/\(id)/send",body:["filename":filename,"content_type":contentType,"bytes":data.base64EncodedString()])}
+    /// The bytes go to the `upload_url` Notion returned: workspaces outside production answer on another
+    /// host, which refuses uploads sent to api.notion.com. A test transport receives base64 JSON instead.
+    func upload(token:String,created:JSONObject,data:Data,filename:String,contentType:String)async throws->JSONObject {
+        guard let id=created["id"] as? String,!id.isEmpty,id.allSatisfy({$0.isHexDigit || $0 == "-"}) else{throw LVError(L("Notion APIのURLが無効です"))}
+        let fallback=URL(string:"https://api.notion.com/v1/file_uploads/\(id)/send")!
+        let url=(created["upload_url"] as? String).flatMap(URL.init(string:)) ?? fallback
+        guard url.scheme == "https",let host=url.host?.lowercased(),host == "notion.com" || host.hasSuffix(".notion.com"),url.path.hasSuffix("/file_uploads/\(id)/send") else{throw LVError(L("Notion APIのURLが無効です"))}
+        if let transport {return try await transport.request(token:token,method:"POST",endpoint:"/file_uploads/\(id)/send",body:["host":host,"filename":filename,"content_type":contentType,"bytes":data.base64EncodedString()])}
         let now=ProcessInfo.processInfo.systemUptime
         let start=max(now,nextRequestTime);nextRequestTime=start+0.35
         if start>now {try await Task.sleep(for:.seconds(start-now))}
-        guard let url=URL(string:"https://api.notion.com/v1/file_uploads/\(id)/send") else {throw LVError(L("Notion APIのURLが無効です"))}
         let boundary="WorkspaceTabs-"+UUID().uuidString
         var body=Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"\(filename)\"\r\nContent-Type: \(contentType)\r\n\r\n".utf8)
         body.append(data);body.append(Data("\r\n--\(boundary)--\r\n".utf8))
         var request=URLRequest(url:url)
         request.httpMethod="POST";request.timeoutInterval=60;request.httpBody=body
         request.setValue("Bearer "+token,forHTTPHeaderField:"Authorization")
-        request.setValue(apiVersion,forHTTPHeaderField:"Notion-Version")
+        // The send endpoint only reads multipart bodies under the newer API versions.
+        request.setValue("2026-03-11",forHTTPHeaderField:"Notion-Version")
         request.setValue("multipart/form-data; boundary=\(boundary)",forHTTPHeaderField:"Content-Type")
         let (response,http)=try await URLSession.shared.data(for:request)
         guard let http=http as? HTTPURLResponse else{throw LVError(L("Notion から応答がありません"))}

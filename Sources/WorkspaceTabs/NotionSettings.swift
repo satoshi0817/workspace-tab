@@ -111,33 +111,47 @@ struct NotionLibrarySettings:View {
             }
         }
     }
+    /// Puts the connected Tabs DB into the connection fields, so changing it starts from what is in use.
+    private func fillTabConnection() {
+        tabURL=library.state.tabDatabaseURL ?? tabURL
+        if let id=library.state.tabTokenID {tabToken=id}
+    }
     private var tabBackup:some View {
         DisclosureGroup(L("タブのバックアップ")) {
             Toggle(L("このMacのタブをNotionにも保存"),isOn:Binding(get:{library.state.saveTabs},set:{library.state.saveTabs=$0;library.save()})).disabled(library.state.tabSourceID == nil || library.busy)
             Toggle(L("開いているブラウザタブも含める"),isOn:Binding(get:{library.state.includePages},set:{library.state.includePages=$0;library.state.lastTabDigest=nil;library.save()})).disabled(library.busy)
             Text(L("Macごとに保存します。アプリタブ、お気に入り、ショートカットなどの設定も含みます。ログイン情報、PAT、アカウントのメモは含みません。")).font(.caption).foregroundStyle(.secondary)
-            if let raw=library.state.tabDatabaseURL {
-                HStack {Text(raw).font(.caption).textSelection(.enabled).lineLimit(1).truncationMode(.middle);Spacer();if let url=URL(string:raw) {Button(L("Notionで開く")){NSWorkspace.shared.open(url)}.buttonStyle(.link)}}
+            if library.state.tabSourceID != nil {
+                // Where backups go: name, the connection used, and the address.
+                VStack(alignment:.leading,spacing:4) {
+                    HStack {
+                        Label(library.state.tabDatabaseTitle ?? L("Tabs DB"),systemImage:"tablecells").font(.headline)
+                        Spacer()
+                        if let url=library.state.tabDatabaseURL.flatMap(URL.init(string:)) {Button(L("Notionで開く")){NSWorkspace.shared.open(url)}.buttonStyle(.link)}
+                    }
+                    Text(L("接続：")+(library.state.tokens.first{$0.id == library.state.tabTokenID}?.label ?? L("不明"))).font(.caption).foregroundStyle(.secondary)
+                    if let raw=library.state.tabDatabaseURL {Text(raw).font(.caption).foregroundStyle(.secondary).textSelection(.enabled).lineLimit(1).truncationMode(.middle)}
+                }
+                if !library.state.enabled {Text(L("保存するには、上の「Notionと同期」をオンにしてください。")).font(.caption).foregroundStyle(.orange)}
             } else {
-                Text(L("保存先のTabs DBがまだありません。下で作成するか、既存のTabs DBに接続してください。")).font(.caption).foregroundStyle(.orange)
+                Text(L("保存先のTabs DBがまだありません。新しく作成するか、既存のTabs DBのURLで接続してください。")).font(.caption).foregroundStyle(.orange)
+                Picker(L("接続"),selection:$tabToken){Text(L("選択してください")).tag("");ForEach(library.state.tokens){Text($0.label).tag($0.id)}}
+                if library.state.tokens.isEmpty {Text(L("先に「お気に入りの保存先」の「Notionに接続…」でPATを登録してください。")).font(.caption).foregroundStyle(.secondary)}
+                Button(L("Tabs DBを新しく作成")){perform{try await library.createTabDatabase(tokenID:tabToken);fillTabConnection();library.message=L("Tabs DBを作成しました。プライベートの「Workspace Tabs Backup」ページにあります。")}}
+                    .disabled(library.busy || tabToken.isEmpty)
             }
-            if library.state.tabSourceID != nil && !library.state.enabled {
-                Text(L("保存するには、上の「Notionと同期」をオンにしてください。")).font(.caption).foregroundStyle(.orange)
-            }
-            Picker(L("接続"),selection:$tabToken){Text(L("選択してください")).tag("");ForEach(library.state.tokens){Text($0.label).tag($0.id)}}
-            if library.state.tokens.isEmpty {Text(L("先に「お気に入りの保存先」の「Notionに接続…」でPATを登録してください。")).font(.caption).foregroundStyle(.secondary)}
-            Button(library.state.tabSourceID == nil ? L("Tabs DBを新しく作成"):L("Tabs DBを作り直す")){perform{try await library.createTabDatabase(tokenID:tabToken);library.message=L("Tabs DBを作成しました。プライベートの「Workspace Tabs Backup」ページにあります。")}}
-                .disabled(library.busy || tabToken.isEmpty)
-            DisclosureGroup(L("既存のTabs DBに接続")) {
+            DisclosureGroup(library.state.tabSourceID == nil ? L("既存のTabs DBに接続"):L("保存先を変更")) {
                 TextField(L("Tabs DBのURL"),text:$tabURL)
-                Button(L("接続")){perform{try await library.connectTabDatabase(input:tabURL,tokenID:tabToken);library.message=L("Tabs DBに接続しました。")}}.disabled(library.busy || tabToken.isEmpty || tabURL.isEmpty)
+                Picker(L("接続"),selection:$tabToken){Text(L("選択してください")).tag("");ForEach(library.state.tokens){Text($0.label).tag($0.id)}}
+                Button(L("接続")){perform{try await library.connectTabDatabase(input:tabURL,tokenID:tabToken);fillTabConnection();library.message=L("Tabs DBに接続しました。")}}
+                    .disabled(library.busy || tabToken.isEmpty || tabURL.isEmpty || (tabURL == library.state.tabDatabaseURL && tabToken == library.state.tabTokenID))
             }
             HStack {
                 Button(L("タブを今すぐ保存")){perform{try await library.saveTabs();library.message=L("タブをNotionに保存しました。")}}.disabled(library.busy || !library.state.enabled || library.state.tabSourceID == nil)
                 Button(L("保存済みのタブを表示")){perform{try await library.listSnapshots()}}.disabled(library.busy || library.state.tabSourceID == nil)
             }
             ForEach(library.snapshots){row in HStack{VStack(alignment:.leading){Text(row.name);Text(row.updated).font(.caption).foregroundStyle(.secondary)};Spacer();Button(L("復元…")){restore=row}.disabled(library.busy)}}
-        }
+        }.onAppear{fillTabConnection();Task{await library.refreshTabTitle()}}
     }
     private func perform(_ operation:@escaping ()async throws->Void){
         guard !library.busy else{return};library.busy=true;library.message=""
