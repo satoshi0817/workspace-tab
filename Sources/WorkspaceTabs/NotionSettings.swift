@@ -61,8 +61,9 @@ struct NotionLibrarySettings:View {
         }
         .alert(L("保存したタブへ戻しますか？"),isPresented:Binding(get:{restore != nil},set:{if !$0 {restore=nil}})) {
             Button(L("キャンセル"),role:.cancel){restore=nil}
-            Button(L("タブを復元")) {if let row=restore {perform{let backup=try await library.readSnapshot(row.id);try library.store?.restoreTabBackup(backup);library.message=L("タブを復元しました。")}};restore=nil}
-        } message:{Text(L("現在のタブを置き換えます。未送信の入力は失われます。お気に入りは保持します。別のMacではサイトへの再ログインが必要です。"))}
+            Button(L("置き換えて復元")) {if let row=restore {perform{let backup=try await library.readSnapshot(row.id);try library.store?.replaceWithBackup(backup);library.message=L("タブを復元しました。")}};restore=nil}
+            Button(L("今の構成に追加")) {if let row=restore {perform{let backup=try await library.readSnapshot(row.id);try library.store?.importBackup(backup);library.message=L("保存した構成を追加しました。")}};restore=nil}
+        } message:{Text(L("置き換え：現在のタブを閉じて保存時の状態に戻します。未送信の入力は失われます。追加：保存時のアプリタブとログイン環境を今の構成に足します（リンクルールは無効状態）。どちらもショートカット・言語などの設定は保存時の値になり、Notionと同期しているお気に入りはそのまま残します。別のMacではサイトへの再ログインが必要です。"))}
         .sheet(isPresented:$manageConnections,onDismiss:{pat="";identity=nil}) {
             VStack(spacing:0) {
                 HStack {Text(L("Notion接続")).font(.title2.weight(.semibold));Spacer();Button(L("完了")){manageConnections=false}.keyboardShortcut(.cancelAction).disabled(library.busy)}.padding(20)
@@ -114,11 +115,21 @@ struct NotionLibrarySettings:View {
         DisclosureGroup(L("タブのバックアップ")) {
             Toggle(L("このMacのタブをNotionにも保存"),isOn:Binding(get:{library.state.saveTabs},set:{library.state.saveTabs=$0;library.save()})).disabled(library.state.tabSourceID == nil || library.busy)
             Toggle(L("開いているブラウザタブも含める"),isOn:Binding(get:{library.state.includePages},set:{library.state.includePages=$0;library.state.lastTabDigest=nil;library.save()})).disabled(library.busy)
-            Text(L("Macごとに保存します。ログイン情報は含みません。")).font(.caption).foregroundStyle(.secondary)
-            if let url=library.state.tabDatabaseURL {Text(url).font(.caption).textSelection(.enabled)}
+            Text(L("Macごとに保存します。アプリタブ、お気に入り、ショートカットなどの設定も含みます。ログイン情報、PAT、アカウントのメモは含みません。")).font(.caption).foregroundStyle(.secondary)
+            if let raw=library.state.tabDatabaseURL {
+                HStack {Text(raw).font(.caption).textSelection(.enabled).lineLimit(1).truncationMode(.middle);Spacer();if let url=URL(string:raw) {Button(L("Notionで開く")){NSWorkspace.shared.open(url)}.buttonStyle(.link)}}
+            } else {
+                Text(L("保存先のTabs DBがまだありません。下で作成するか、既存のTabs DBに接続してください。")).font(.caption).foregroundStyle(.orange)
+            }
+            if library.state.tabSourceID != nil && !library.state.enabled {
+                Text(L("保存するには、上の「Notionと同期」をオンにしてください。")).font(.caption).foregroundStyle(.orange)
+            }
+            Picker(L("接続"),selection:$tabToken){Text(L("選択してください")).tag("");ForEach(library.state.tokens){Text($0.label).tag($0.id)}}
+            if library.state.tokens.isEmpty {Text(L("先に「お気に入りの保存先」の「Notionに接続…」でPATを登録してください。")).font(.caption).foregroundStyle(.secondary)}
+            Button(library.state.tabSourceID == nil ? L("Tabs DBを新しく作成"):L("Tabs DBを作り直す")){perform{try await library.createTabDatabase(tokenID:tabToken);library.message=L("Tabs DBを作成しました。プライベートの「Workspace Tabs Backup」ページにあります。")}}
+                .disabled(library.busy || tabToken.isEmpty)
             DisclosureGroup(L("既存のTabs DBに接続")) {
                 TextField(L("Tabs DBのURL"),text:$tabURL)
-                Picker(L("接続"),selection:$tabToken){Text(L("選択してください")).tag("");ForEach(library.state.tokens){Text($0.label).tag($0.id)}}
                 Button(L("接続")){perform{try await library.connectTabDatabase(input:tabURL,tokenID:tabToken);library.message=L("Tabs DBに接続しました。")}}.disabled(library.busy || tabToken.isEmpty || tabURL.isEmpty)
             }
             HStack {

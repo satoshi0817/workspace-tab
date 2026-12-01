@@ -153,6 +153,21 @@ actor DatabaseSetup {
         return progress
     }
 
+    /// Only the Tabs database, under a new private page, for connections that were set up without one.
+    func createTabs(token: String, title: String) async throws -> (sourceId: String, url: String) {
+        let identity = try await inspect(token: token)
+        var p = DatabaseCreation(tokenId: "", identity: identity, title: title)
+        let text: (String) -> [JSONObject] = { [["type": "text", "text": ["content": $0]]] }
+        let intro = "Workspace Tabsの構成のバックアップです。Macごとに1行あり、行のページ本文に保存しています。本文のコードブロックは編集しないでください。"
+        let root = try await call(token, "POST", "/pages", ["parent": ["type": "workspace", "workspace": true], "icon": ["type": "emoji", "emoji": "🗂️"],
+            "properties": ["title": ["type": "title", "title": text(title)]],
+            "children": [["object": "block", "type": "paragraph", "paragraph": ["rich_text": text(intro)]] as JSONObject]])
+        try Self.record(root, step: .root, into: &p)
+        let (endpoint, body) = Self.creationRequest(.tabs, progress: p)
+        try Self.record(try await call(token, "POST", endpoint, body), step: .tabs, into: &p)
+        guard let source = p.tabsSourceId, let url = p.tabsURL else { throw LVError(L("タブ保存DBを作成できませんでした")) }
+        return (source, url)
+    }
     private func call(_ token: String, _ method: String, _ endpoint: String, _ body: JSONObject? = nil) async throws -> JSONObject {
         try await api.request(token: token, method: method, endpoint: endpoint, body: body)
     }

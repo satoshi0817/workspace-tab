@@ -4582,5 +4582,65 @@
   "設定を読み込みました": {
     "en": "Settings imported",
     "ko": "설정을 가져왔습니다"
+  },
+  "タブ情報が保存上限10MBを超えました。画像やタブを減らしてください。": {
+    "en": "The tab data exceeds the 10 MB limit. Remove some images or tabs.",
+    "ko": "탭 정보가 저장 한도 10MB를 넘었습니다. 이미지나 탭을 줄여 주세요."
+  },
+  "保存データの一部がNotionにありません。保存し直してください。": {
+    "en": "Part of the saved data is missing from Notion. Save again.",
+    "ko": "저장 데이터의 일부가 Notion에 없습니다. 다시 저장해 주세요."
+  },
+  "この行の保存はまだ完了していません。": {
+    "en": "This row has not finished saving yet.",
+    "ko": "이 행의 저장이 아직 끝나지 않았습니다."
+  },
+  "置き換えて復元": {
+    "en": "Replace and Restore",
+    "ko": "바꿔서 복원"
+  },
+  "今の構成に追加": {
+    "en": "Add to Current Setup",
+    "ko": "현재 구성에 추가"
+  },
+  "保存した構成を追加しました。": {
+    "en": "Saved setup added.",
+    "ko": "저장한 구성을 추가했습니다."
+  },
+  "置き換え：現在のタブを閉じて保存時の状態に戻します。未送信の入力は失われます。追加：保存時のアプリタブとログイン環境を今の構成に足します（リンクルールは無効状態）。どちらもショートカット・言語などの設定は保存時の値になり、Notionと同期しているお気に入りはそのまま残します。別のMacではサイトへの再ログインが必要です。": {
+    "en": "Replace: closes the current tabs and returns to the saved state. Unsent input is lost. Add: adds the saved app tabs and login environments to the current setup (link rules start turned off). Either way, shortcuts, language and other settings take the saved values, and favorites synced with Notion stay as they are. On another Mac you need to sign in to sites again.",
+    "ko": "바꾸기: 현재 탭을 닫고 저장 시점의 상태로 되돌립니다. 보내지 않은 입력은 사라집니다. 추가: 저장 시점의 앱 탭과 로그인 환경을 현재 구성에 더합니다(링크 규칙은 꺼진 상태). 어느 쪽이든 단축키·언어 등의 설정은 저장 시점의 값이 되며, Notion과 동기화된 즐겨찾기는 그대로 유지합니다. 다른 Mac에서는 사이트에 다시 로그인해야 합니다."
+  },
+  "Macごとに保存します。アプリタブ、お気に入り、ショートカットなどの設定も含みます。ログイン情報、PAT、アカウントのメモは含みません。": {
+    "en": "Saved per Mac, including app tabs, favorites, shortcuts and other settings. Sign-ins, PATs and account notes are not included.",
+    "ko": "Mac별로 저장하며 앱 탭, 즐겨찾기, 단축키 등의 설정도 포함합니다. 로그인 정보, PAT, 계정 메모는 포함하지 않습니다."
+  },
+  "タブ保存DBを作成できませんでした": {
+    "en": "Could not create the tab backup database",
+    "ko": "탭 저장 DB를 만들지 못했습니다"
+  },
+  "保存先のTabs DBがまだありません。下で作成するか、既存のTabs DBに接続してください。": {
+    "en": "There is no Tabs database yet. Create one below or connect an existing Tabs database.",
+    "ko": "저장할 Tabs DB가 아직 없습니다. 아래에서 만들거나 기존 Tabs DB에 연결해 주세요."
+  },
+  "保存するには、上の「Notionと同期」をオンにしてください。": {
+    "en": "To save, turn on “Sync with Notion” above.",
+    "ko": "저장하려면 위의 “Notion과 동기화”를 켜 주세요."
+  },
+  "先に「お気に入りの保存先」の「Notionに接続…」でPATを登録してください。": {
+    "en": "First register a PAT with “Connect Notion…” under Favorites storage.",
+    "ko": "먼저 “즐겨찾기 저장 위치”의 “Notion에 연결…”에서 PAT를 등록해 주세요."
+  },
+  "Tabs DBを新しく作成": {
+    "en": "Create Tabs Database",
+    "ko": "Tabs DB 새로 만들기"
+  },
+  "Tabs DBを作り直す": {
+    "en": "Create New Tabs Database",
+    "ko": "Tabs DB 다시 만들기"
+  },
+  "Tabs DBを作成しました。プライベートの「Workspace Tabs Backup」ページにあります。": {
+    "en": "Tabs database created. It is in the private “Workspace Tabs Backup” page.",
+    "ko": "Tabs DB를 만들었습니다. 비공개 “Workspace Tabs Backup” 페이지에 있습니다."
   }
 }

@@ -188,7 +188,8 @@ import WorkspaceCore
         let source=BrowserStore(directory:exportRoot.appendingPathComponent("source"))
         let sourceProfile=source.session.profiles[0].id
         try source.sites.set(SitePreference(profileID:sourceProfile,origin:"https://www.notion.so",zoom:1.25,microphone:.deny,camera:.ask))
-        let exported=try JSONDecoder().decode(BrowserBackup.self,from:JSONEncoder().encode(source.makeBackup()))
+        var exported=try JSONDecoder().decode(BrowserBackup.self,from:JSONEncoder().encode(source.makeBackup()))
+        exported.preferences=exported.preferences?.sitesOnly
         let target=BrowserStore(directory:exportRoot.appendingPathComponent("target"))
         try target.importBackup(exported)
         let movedProfile=target.session.profiles.last!.id

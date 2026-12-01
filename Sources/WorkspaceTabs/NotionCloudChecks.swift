@@ -33,6 +33,56 @@ actor CloudFixture:NotionRequesting {
         throw LVError("Unexpected fixture call \(method) \(endpoint)")
     }
 }
+/// A Tabs database whose rows keep their snapshot in page-body blocks.
+actor TabsFixture:NotionRequesting {
+    let source="20000000-0000-4000-8000-000000000042"
+    var rows:[String:JSONObject]=[:]
+    var bodies:[String:[JSONObject]]=[:]
+    var failNextRowUpdate=false
+    func failRowUpdate(){failNextRowUpdate=true}
+    func setRow(_ id:String,_ row:JSONObject){rows[id]=row}
+    func blockCount(_ page:String)->Int {bodies[page]?.count ?? 0}
+    func request(token:String,method:String,endpoint:String,body:JSONObject?) async throws->JSONObject {
+        precondition(token == "test-secret")
+        if endpoint == "/data_sources/\(source)" {return ["id":source,"properties":["Name":["type":"title"],"Device":["type":"rich_text"],"Snapshot":["type":"rich_text"],"Updated":["type":"date"]]]}
+        if endpoint == "/data_sources/\(source)/query" {return ["results":Array(rows.values),"has_more":false]}
+        if endpoint == "/pages",method == "POST" {
+            let id=UUID().uuidString.lowercased()
+            rows[id]=["id":id,"parent":["data_source_id":source],"properties":properties(object(body ?? [:],"properties"),into:[:])]
+            return rows[id]!
+        }
+        if endpoint.hasPrefix("/pages/") {
+            let id=String(endpoint.dropFirst(7))
+            guard var row=rows[id] else{throw LVError("missing row")}
+            if method == "PATCH" {
+                if failNextRowUpdate {failNextRowUpdate=false;throw URLError(.networkConnectionLost)}
+                row["properties"]=properties(object(body ?? [:],"properties"),into:object(row,"properties"));rows[id]=row
+            }
+            return row
+        }
+        if endpoint.hasPrefix("/blocks/") {
+            let rest=endpoint.dropFirst(8)
+            if method == "DELETE" {let id=String(rest);for key in bodies.keys {bodies[key]?.removeAll{$0["id"] as? String == id}};return ["id":id]}
+            let page=String(rest.prefix{$0 != "/"})
+            if method == "PATCH" {
+                // Notion returns block IDs in either form; the reader must not depend on it.
+                let added=(body?["children"] as? [JSONObject] ?? []).map{block->JSONObject in var block=block;block["id"]=UUID().uuidString.replacingOccurrences(of:"-",with:"");return block}
+                bodies[page,default:[]] += added
+                return ["results":added]
+            }
+            // Two blocks per page, so reading has to follow the cursor.
+            let all=bodies[page] ?? [],start=Int(URLComponents(string:"x"+rest)?.queryItems?.first{$0.name == "start_cursor"}?.value ?? "0")!
+            let end=min(start+2,all.count)
+            return ["results":Array(all[start..<end]),"has_more":end<all.count,"next_cursor":end<all.count ? String(end) as Any:NSNull()]
+        }
+        throw LVError("Unexpected tabs fixture call \(method) \(endpoint)")
+    }
+    private func properties(_ incoming:JSONObject,into existing:JSONObject)->JSONObject {
+        var result=existing
+        for (name,value) in incoming {var value=value as! JSONObject;value["type"]=value.keys.first!;result[name]=value}
+        return result
+    }
+}
 @MainActor enum NotionCloudChecks {
     static func run()async throws {
         let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -79,7 +129,7 @@ actor CloudFixture:NotionRequesting {
         let backup=try NotionLibrary.tabBackup(store:store,includePages:true)
         let bytes=try JSONEncoder().encode(backup),json=String(data:bytes,encoding:.utf8)!
         precondition(!json.contains("private account memo") && !json.contains("access_token") && !json.contains("test-secret"))
-        precondition(backup.session.favorites == nil)
+        precondition(backup.session.favorites?.isEmpty == true,"Favorites synced with Notion are not copied into the tab snapshot")
         let config1=try NotionLibrary.tabBackup(store:store,includePages:false)
         let config2=try NotionLibrary.tabBackup(store:store,includePages:false)
         precondition(config1.session == config2.session,"Configuration-only snapshots must have stable identifiers")
@@ -90,5 +140,62 @@ actor CloudFixture:NotionRequesting {
         unreadable.save()
         let preserved=try Data(contentsOf:manager.file);precondition(preserved == corrupted,"Unreadable configuration must never be overwritten")
         print("PASS Notion cloud: opt-in, create, conflict protection, lost-response recovery, secret-free configuration, stable snapshots")
+        try await tabSnapshots()
+    }
+    /// Full snapshots in the page body: no 160KB ceiling, a failed save never changes what restores,
+    /// and a restore on another Mac brings back the open tabs, local favorites and site settings.
+    static func tabSnapshots()async throws {
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer{try? FileManager.default.removeItem(at:root)}
+        let store=BrowserStore(directory:root.appendingPathComponent("mac-a"))
+        defer{store.shutdown()}
+        let fixture=TabsFixture(),client=NotionClient(transport:fixture)
+        let manager=NotionLibrary(store:store,client:client,credentials:{_ in "test-secret"})
+        manager.state.tabSourceID=fixture.source;manager.state.tabTokenID="test";manager.state.includePages=true
+        let wid=store.session.workspaces[0].id
+        for index in 0..<600 {store.session.workspaces[0].pages.append(BrowserPage(url:"https://example.com/tabs/\(index)/"+String(repeating:"a",count:300)))}
+        store.session.workspaces[0].name="Before"
+        var local=FavoriteLink(title:"Local only",url:"https://example.com/local",workspaceID:wid)
+        var synced=FavoriteLink(title:"Synced",url:"https://example.com/synced",workspaceID:wid);synced.notionSourceID="db";synced.notionPageID="p"
+        store.session.favorites=[local,synced]
+        let profile=store.session.profiles[0].id
+        try store.sites.set(SitePreference(profileID:profile,origin:"https://example.com",zoom:1.5))
+        try await manager.saveTabs()
+        let pageID=manager.state.tabPageID!
+        let firstBlocks=await fixture.blockCount(pageID)
+        var snapshot=try await manager.readSnapshot(pageID)
+        let size=try JSONEncoder().encode(snapshot).count
+        precondition(size>160_000 && firstBlocks>1,"Snapshots larger than the old 160KB property limit are stored across body blocks")
+        precondition(snapshot.session.workspaces[0].pages.count == 601 && snapshot.session.favorites?.map(\.title) == ["Local only"] && snapshot.preferences?.sites?.first?.zoom == 1.5,"Snapshot carries open tabs, this Mac's favorites and site settings")
+        store.session.workspaces[0].name="After"
+        await fixture.failRowUpdate()
+        var failed=false
+        do {try await manager.saveTabs()} catch {failed=true}
+        snapshot=try await manager.readSnapshot(pageID)
+        precondition(failed && snapshot.session.workspaces[0].name == "Before","A save that stops before the row is updated still restores the previous snapshot")
+        try await manager.saveTabs()
+        snapshot=try await manager.readSnapshot(pageID)
+        let finalBlocks=await fixture.blockCount(pageID)
+        precondition(snapshot.session.workspaces[0].name == "After" && finalBlocks == firstBlocks,"The next save completes and removes earlier and unfinished copies")
+        // Restore on another Mac that has its own synced favorite.
+        let other=BrowserStore(directory:root.appendingPathComponent("mac-b"))
+        defer{other.shutdown()}
+        var theirs=FavoriteLink(title:"Their synced",url:"https://example.com/theirs",workspaceID:other.session.workspaces[0].id);theirs.notionSourceID="db"
+        local.title="Their local";other.session.favorites=[theirs,local]
+        snapshot.preferences=snapshot.preferences?.sitesOnly
+        try other.replaceWithBackup(snapshot)
+        precondition(other.session.workspaces.map(\.name) == ["After"] && other.session.workspaces[0].pages.count == 601,"Replacing restores the saved app tabs and open tabs")
+        precondition(Set(other.favorites.map(\.title)) == ["Their synced","Local only"],"Replacing keeps Notion-synced favorites and swaps in the saved local ones")
+        precondition(other.sites.values.first{$0.profileID == profile}?.zoom == 1.5,"Replacing restores site settings for the saved login environment")
+        // Rows written by earlier versions keep the whole snapshot in the property.
+        var legacyBackup=snapshot;legacyBackup.preferences=nil;legacyBackup.icons=[:];legacyBackup.session.favorites=nil
+        for i in legacyBackup.session.workspaces.indices {legacyBackup.session.workspaces[i].pages=Array(legacyBackup.session.workspaces[i].pages.prefix(1));legacyBackup.session.workspaces[i].selectedPageID=legacyBackup.session.workspaces[i].pages[0].id}
+        legacyBackup.session.splitWorkspaceID=nil;legacyBackup.session.splitPageID=nil
+        let legacyText=String(data:try JSONEncoder().encode(legacyBackup),encoding:.utf8)!
+        let legacyID=UUID().uuidString.lowercased()
+        await fixture.setRow(legacyID,["id":legacyID,"parent":["data_source_id":fixture.source],"properties":["Snapshot":["type":"rich_text","rich_text":NotionLibrary.pieces(legacyText).flatMap{NotionLibrary.text($0)}]]])
+        let legacy=try await manager.readSnapshot(legacyID)
+        precondition(legacy.session.workspaces[0].name == "After" && legacy.preferences == nil,"Snapshots saved by earlier versions still restore")
+        print("PASS Notion tab snapshots: over 160KB, interrupted saves, cleanup, cross-Mac replace, legacy rows")
     }
 }

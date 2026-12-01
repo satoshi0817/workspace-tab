@@ -175,6 +175,13 @@ struct NotionSetupChecks {
         let ownerFailed = await expectFailure { _ = try await ownerSetup.create(ownerDraft, token: testSecret) }; precondition(ownerFailed)
         let ownerCounts = await ownerAPI.counts(); precondition(ownerCounts.isEmpty, "A different owner must be rejected before writes")
 
+        let (tabsAPI, tabsSetup, _, _) = try await fixture("tabs-only")
+        let tabs = try await tabsSetup.createTabs(token: testSecret, title: "Workspace Tabs Backup")
+        let tabsSchema = try await tabsAPI.request(token: testSecret, method: "GET", endpoint: "/data_sources/\(tabs.sourceId)", body: nil)
+        try await MainActor.run { try NotionLibrary.validateTabSchema(tabsSchema) }
+        let tabsCounts = await tabsAPI.counts()
+        precondition(tabsCounts == ["root": 1, "tabs": 1], "A Tabs-only setup creates one private page and one Tabs database, nothing else")
+        print("PASS Tabs DB can be created on its own for connections set up without one")
         let (badAPI, badSetup, badJournal, badDraft) = try await fixture("bad-relation")
         await badAPI.configure(corruptRelation: true)
         let badFailed = await expectFailure { _ = try await badSetup.create(badDraft, token: testSecret) }; precondition(badFailed)

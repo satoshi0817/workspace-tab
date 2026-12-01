@@ -316,9 +316,26 @@ extension BrowserStore {
         }
     }
 }
+extension BrowserStore {
+    /// Puts a saved snapshot in place of the current tabs. Favorites synced with Notion stay; this Mac's
+    /// own favorites are replaced when the snapshot carries them (older snapshots do not).
+    func replaceWithBackup(_ backup:BrowserBackup)throws {
+        var incoming:[FavoriteLink]?=nil
+        if let links=backup.session.favorites {
+            incoming=try links.map{link in var copy=link;copy.iconFile=try importTabIcon(link.iconFile,from:backup.icons);return copy}
+        }
+        try restoreTabBackup(backup)
+        if let incoming {session.favorites=favorites.filter{$0.notionSourceID != nil}+incoming}
+        let profiles=Dictionary(uniqueKeysWithValues:session.profiles.map{($0.id,$0.id)})
+        backup.preferences?.apply(profileMap:profiles,sites:{[self] in try? sites.set($0)})
+        changed()
+    }
+}
 /// App-wide preferences that live outside the tab configuration. Every field is optional so older
 /// backups still load and a missing value leaves this Mac's setting alone.
 struct AppPreferences:Codable {
+    /// Only the per-site part; checks use it so they never change this Mac's own app-wide settings.
+    var sitesOnly:AppPreferences {AppPreferences(sites:sites)}
     var shortcuts:[String:ShortcutBinding]?
     var language:String?
     var idleDiscardEnabled:Bool?
