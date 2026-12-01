@@ -105,6 +105,12 @@ struct ShortcutAction: Identifiable {
         }) {return L("「\(other.title)」と重複するか、同じ入力で始まっています。")}
         overrides[action.id]=value; persist();return nil
     }
+    /// Replaces every custom key, keeping only known actions with usable strokes (used by settings import).
+    func replaceOverrides(_ values:[String:ShortcutBinding]) {
+        let known=Set(Self.actions.map(\.id))
+        overrides=values.filter{known.contains($0.key) && (1...4).contains($0.value.strokes.count)}
+        persist()
+    }
     static var numberedActions:[ShortcutAction] {actions.filter{$0.id.hasPrefix("workspace")}}
     var workspaceModifiers:NSEvent.ModifierFlags? {
         let values=Self.numberedActions.map{binding($0)}

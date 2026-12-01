@@ -247,24 +247,37 @@ struct ProfileEditor:View {
 }
 
 extension BrowserStore {
+    /// Everything that moves to another Mac: the tab configuration, its icons, and the app-wide
+    /// preferences. Notion tokens stay in this Mac's Keychain and are never written.
+    func makeBackup()->BrowserBackup {
+        var icons:[String:Data]=[:]
+        func collect(_ name:String?) {
+            guard let name,name == URL(fileURLWithPath:name).lastPathComponent else{return}
+            icons[name]=try? Data(contentsOf:directory.appendingPathComponent("Icons").appendingPathComponent(name))
+        }
+        for group in session.workspaces.flatMap({$0.resolvedTabGroups}) {collect(group.iconFile)}
+        for w in session.workspaces {collect(w.iconFile)}
+        for page in session.workspaces.flatMap(\.pages) {collect(page.tabIconFile)}
+        for link in favorites {collect(link.iconFile)}
+        return BrowserBackup(session:session,icons:icons,preferences:AppPreferences.current(sites:sites.values))
+    }
     func exportSettings(){
         let panel=NSSavePanel();panel.nameFieldStringValue="WorkspaceTabs-browser.json";panel.allowedContentTypes=[.json]
         guard panel.runModal() == .OK,let url=panel.url else{return}
-        do {
-            var icons:[String:Data]=[:]
-            for group in session.workspaces.flatMap({$0.resolvedTabGroups}) {if let file=group.iconFile,file == URL(fileURLWithPath:file).lastPathComponent {icons[file]=try? Data(contentsOf:directory.appendingPathComponent("Icons").appendingPathComponent(file))}}
-            for w in session.workspaces {if let file=w.iconFile,file == URL(fileURLWithPath:file).lastPathComponent {icons[file]=try? Data(contentsOf:directory.appendingPathComponent("Icons").appendingPathComponent(file))}}
-            for page in session.workspaces.flatMap(\.pages) {if let file=page.tabIconFile,file == URL(fileURLWithPath:file).lastPathComponent {icons[file]=try? Data(contentsOf:directory.appendingPathComponent("Icons").appendingPathComponent(file))}}
-            for link in favorites {if let file=link.iconFile,file == URL(fileURLWithPath:file).lastPathComponent {icons[file]=try? Data(contentsOf:directory.appendingPathComponent("Icons").appendingPathComponent(file))}}
-            let backup=BrowserBackup(session:session,icons:icons)
-            try JSONEncoder().encode(backup).write(to:url,options:.atomic)
-        } catch {self.error=error.localizedDescription}
+        do {try JSONEncoder().encode(makeBackup()).write(to:url,options:.atomic);notify(L("設定を書き出しました"))}
+        catch {self.error=error.localizedDescription}
     }
     func importSettings(){
         let panel=NSOpenPanel();panel.allowedContentTypes=[.json];guard panel.runModal() == .OK,let url=panel.url else{return}
         do {
             let data=try Data(contentsOf:url);guard data.count<30_000_000 else{throw BrowserSessionError.invalid}
-            let backup=try JSONDecoder().decode(BrowserBackup.self,from:data);_ = try backup.session.validated()
+            try importBackup(JSONDecoder().decode(BrowserBackup.self,from:data))
+            notify(L("設定を読み込みました"))
+        }catch{self.error=error.localizedDescription}
+    }
+    func importBackup(_ backup:BrowserBackup)throws {
+        do {
+            _ = try backup.session.validated()
             var importedProfiles:[LoginProfile]=[], importedWorkspaces:[BrowserWorkspace]=[]
             var profileMap:[UUID:UUID]=[:], workspaceMap:[UUID:UUID]=[:]
             for profile in backup.session.profiles {var copy=profile;copy.id=UUID();profileMap[profile.id]=copy.id;importedProfiles.append(copy)}
@@ -296,11 +309,38 @@ extension BrowserStore {
                 copy.enabled=false;return copy
             }
             if !rules.isEmpty {session.linkRules=(session.linkRules ?? [])+rules}
-            if session.selectedWorkspaceID == nil {session.selectedWorkspaceID=session.workspaces.first?.id};changed()
-        }catch{self.error=error.localizedDescription}
+            if session.selectedWorkspaceID == nil {session.selectedWorkspaceID=session.workspaces.first?.id}
+            // App-wide preferences replace this Mac's values; site settings follow their new login environments.
+            backup.preferences?.apply(profileMap:profileMap,sites:{[self] in try? sites.set($0)})
+            changed()
+        }
     }
 }
-struct BrowserBackup:Codable {var session:BrowserSession;var icons:[String:Data]}
+/// App-wide preferences that live outside the tab configuration. Every field is optional so older
+/// backups still load and a missing value leaves this Mac's setting alone.
+struct AppPreferences:Codable {
+    var shortcuts:[String:ShortcutBinding]?
+    var language:String?
+    var idleDiscardEnabled:Bool?
+    var idleDiscardMinutes:Int?
+    var sites:[SitePreference]?
+    @MainActor static func current(sites:[SitePreference])->AppPreferences {
+        let defaults=UserDefaults.standard
+        return AppPreferences(shortcuts:ShortcutPreferences.shared.overrides,language:AppLocalization.shared.preference.rawValue,
+            idleDiscardEnabled:BrowserStore.idleDiscardEnabled,idleDiscardMinutes:defaults.object(forKey:BrowserStore.idleDiscardMinutesKey) as? Int ?? 30,sites:sites)
+    }
+    @MainActor func apply(profileMap:[UUID:UUID],sites store:(SitePreference)->Void) {
+        if let shortcuts {ShortcutPreferences.shared.replaceOverrides(shortcuts)}
+        if let language,let value=AppLanguage(rawValue:language) {AppLocalization.shared.preference=value}
+        if let idleDiscardEnabled {UserDefaults.standard.set(idleDiscardEnabled,forKey:BrowserStore.idleDiscardEnabledKey)}
+        if let idleDiscardMinutes {UserDefaults.standard.set(max(5,idleDiscardMinutes),forKey:BrowserStore.idleDiscardMinutesKey)}
+        for value in sites ?? [] {
+            guard let profile=profileMap[value.profileID] else{continue}
+            store(SitePreference(profileID:profile,origin:value.origin,zoom:value.zoom,microphone:value.microphone,camera:value.camera))
+        }
+    }
+}
+struct BrowserBackup:Codable {var session:BrowserSession;var icons:[String:Data];var preferences:AppPreferences?=nil}
 
 /// The app tabs, and the groups inside other app tabs, that sign in with this profile,
 /// drawn as small chips in each app tab's own color and icon.

@@ -183,6 +183,22 @@ import WorkspaceCore
         var refusedReset=false
         do {_=try SessionRecovery.load(directory:brokenOnly)}catch{refusedReset=true}
         try expect(refusedReset && !FileManager.default.fileExists(atPath:brokenOnly.appendingPathComponent("browser-session.json").path),"Unrecoverable backup history never silently creates an empty session")
+        // Settings export → import: the file carries site settings, and a second Mac gets them under new login environments.
+        let exportRoot=root.appendingPathComponent("settings-transfer")
+        let source=BrowserStore(directory:exportRoot.appendingPathComponent("source"))
+        let sourceProfile=source.session.profiles[0].id
+        try source.sites.set(SitePreference(profileID:sourceProfile,origin:"https://www.notion.so",zoom:1.25,microphone:.deny,camera:.ask))
+        let exported=try JSONDecoder().decode(BrowserBackup.self,from:JSONEncoder().encode(source.makeBackup()))
+        let target=BrowserStore(directory:exportRoot.appendingPathComponent("target"))
+        try target.importBackup(exported)
+        let movedProfile=target.session.profiles.last!.id
+        let moved=target.sites.values.first
+        try expect(exported.preferences?.sites?.count == 1 && target.sites.values.count == 1 && moved?.profileID == movedProfile && movedProfile != sourceProfile && moved?.zoom == 1.25 && moved?.microphone == .deny,"Settings import carries site settings to the imported login environments")
+        var legacy=exported;legacy.preferences=nil
+        let before=target.sites.values.count
+        try target.importBackup(legacy)
+        try expect(target.sites.values.count == before,"Settings files without preferences still import")
+        source.shutdown();target.shutdown()
         store.shutdown()
         for engine in store.loadedEngines {engine.dispose()}
         for profile in store.session.profiles {try? await WKWebsiteDataStore.remove(forIdentifier:profile.id)}
