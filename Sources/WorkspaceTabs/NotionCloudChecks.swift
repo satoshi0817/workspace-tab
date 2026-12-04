@@ -4,6 +4,7 @@ import WorkspaceCore
 
 actor CloudFixture:NotionRequesting {
     let source="10000000-0000-4000-8000-000000000099"
+    let database="10000000-0000-4000-8000-000000000098"
     var rows:[String:JSONObject]=[:]
     var props:JSONObject=["Name":["type":"title"],"URL":["type":"url"],"Pinned":["type":"checkbox"],"Category":["type":"select","select":["options":[]]]]
     var revision=0
@@ -16,8 +17,9 @@ actor CloudFixture:NotionRequesting {
         precondition(token == "test-secret")
         if endpoint == "/data_sources/\(source)" {
             if method == "PATCH" {for (key,var value) in object(body ?? [:],"properties").mapValues({$0 as! JSONObject}) {value["type"]=value.keys.first!;props[key]=value}}
-            return ["id":source,"properties":props]
+            return ["id":source,"parent":["database_id":database],"properties":props]
         }
+        if endpoint == "/databases/\(database)" {return ["url":"https://www.notion.so/\(database)"]}
         if endpoint == "/data_sources/\(source)/query" {return ["results":Array(rows.values).filter{$0["in_trash"] as? Bool != true},"has_more":false]}
         if method == "GET",endpoint.hasPrefix("/pages/") {return rows[String(endpoint.dropFirst(7))]!}
         if endpoint == "/pages" || (endpoint.hasPrefix("/pages/") && method == "PATCH") {
@@ -160,6 +162,29 @@ actor TabsFixture:NotionRequesting {
         let config1=try NotionLibrary.tabBackup(store:store,includePages:false)
         let config2=try NotionLibrary.tabBackup(store:store,includePages:false)
         precondition(config1.session == config2.session,"Configuration-only snapshots must have stable identifiers")
+        store.notion=manager
+        let workspaceID=store.selected!.id
+        let tab=store.addPage(to:workspaceID,url:"https://example.net/article?view=full",load:false)!
+        let ref=PageReference(workspaceID:workspaceID,pageID:tab.pageID)
+        store.updatePage(workspaceID,tab.pageID,url:nil,title:"Open tab favorite")
+        let category=Category(name:"Work",color:"default")
+        precondition(store.savePageFavorite(ref,sourceID:sid,category:category))
+        precondition(store.savePageFavorite(ref,sourceID:sid,category:category))
+        try await BrowserChecks.wait {
+            !manager.busy && store.favorites.contains{$0.title == "Open tab favorite" && $0.notionPageID != nil}
+        }
+        let tabRows=try await client.pages(token:"test-secret",id:sid).filter{
+            titleOf(object($0,"properties")) == "Open tab favorite"
+        }
+        precondition(tabRows.count == 1)
+        let properties=object(tabRows[0],"properties")
+        precondition(object(properties,"URL")["url"] as? String == "https://example.net/article?view=full")
+        precondition(object(object(properties,"Category"),"select")["name"] as? String == "Work")
+        precondition(richText(object(properties,"Workspace Tab")["rich_text"]) == workspaceID.uuidString)
+        let databaseURL=try await manager.favoriteDatabaseURL(manager.state.sources[0])
+        let databaseID=await fixture.database
+        precondition(databaseURL.absoluteString == "https://www.notion.so/\(databaseID)")
+        print("PASS An open tab saves its category once and the launcher resolves the parent database URL")
         let disk=try Data(contentsOf:manager.file)
         precondition(!String(data:disk,encoding:.utf8)!.contains("test-secret"))
         let corrupted=Data("broken-json".utf8);try corrupted.write(to:manager.file)

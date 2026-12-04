@@ -23,6 +23,7 @@ import CryptoKit
     let setup:DatabaseSetup
     private var timer:Timer?
     private var writable=true
+    private var syncRequested=false
     init(store:BrowserStore,client:NotionClient = NotionClient(),credentials:((String)throws->String)? = nil){
         self.client=client;self.credentials=credentials;self.store=store;file=store.directory.appendingPathComponent("notion-library.json")
         setup=DatabaseSetup(api:client,journal:CreationJournal(url:store.directory.appendingPathComponent("database-creations.json")))
@@ -77,6 +78,16 @@ import CryptoKit
         guard object(object(ds,"properties"),"URL")["type"] as? String == "url" else{throw LVError(L("URL型のURLプロパティがありません"))}
         return try await client.pages(token:secret,id:source.id).count
     }
+    func favoriteDatabaseURL(_ source:LVSource)async throws->URL {
+        if let url=source.databaseUrl.flatMap(URL.init(string:)),url.scheme == "https",url.host != nil {return url}
+        let secret=try token(source.tokenId)
+        let dataSource=try await client.request(token:secret,endpoint:"/data_sources/\(source.id)")
+        if let id=object(dataSource,"parent")["database_id"] as? String {
+            let database=try await client.request(token:secret,endpoint:"/databases/\(id)")
+            if let raw=database["url"] as? String,let url=URL(string:raw),url.scheme == "https",url.host != nil {return url}
+        }
+        throw LVError(L("保存先のDBがありません"))
+    }
     func register(label:String,secret:String,input:String) async throws {
         let secret=secret.trimmingCharacters(in:.whitespacesAndNewlines)
         guard !secret.isEmpty else{throw LVError(L("PATを入力してください"))}
@@ -127,8 +138,16 @@ import CryptoKit
         state.edits.removeAll{$0.id == id};save();Task{await sync()}
     }
     func sync()async {
-        guard writable,state.enabled,!busy,let store else{return}
-        busy=true;defer{busy=false}
+        guard writable,state.enabled,let store else{return}
+        guard !busy else{syncRequested=true;return}
+        busy=true
+        defer {
+            busy=false
+            if syncRequested {
+                syncRequested=false
+                Task{await sync()}
+            }
+        }
         do {
             for edit in state.edits where edit.failure == nil {
                 do {
@@ -169,6 +188,7 @@ import CryptoKit
                 var value=old ?? FavoriteLink(title:remote.name,url:BrowserAddress.savedURL(url),workspaceID:UUID())
                 value.title=remote.name;value.url=BrowserAddress.savedURL(url);value.category=remote.category?.name ?? "";value.pinned=remote.pinned;value.order=remote.order
                 value.categoryWorkspaceID=remote.category?.workspaceID
+                value.notionCategoryID=remote.category?.id
                 value.notionSourceID=source.id;value.notionPageID=remote.id;value.notionEditedTime=remote.editedTime
                 value.emoji=remote.emoji ?? ""
                 if let path=remote.iconPath,URL(fileURLWithPath:path).deletingLastPathComponent() == Storage.icons {value.iconFile=URL(fileURLWithPath:path).lastPathComponent}
@@ -218,11 +238,22 @@ import CryptoKit
         guard let title=schema.first(where:{($0.value as? JSONObject)?["type"] as? String == "title"})?.key else{throw LVError(L("タイトルプロパティがありません"))}
         var properties:JSONObject=[title:["title":Self.text(value.title)],"URL":["url":value.url],"Workspace Tabs ID":["rich_text":Self.text(value.id.uuidString)],"Workspace Tab":["rich_text":Self.text(value.workspaceID.uuidString)],"Workspace Tab Name":["rich_text":Self.text(store?.workspace(value.workspaceID)?.name ?? "")]]
         if object(schema,"Pinned")["type"] as? String == "checkbox" {properties["Pinned"]=["checkbox":value.pinned]}
-        let cat=object(schema,"Category")
-        if cat["type"] as? String == "select" {properties["Category"]=["select":value.category.isEmpty ? NSNull():["name":value.category] as Any]}
-        else if cat["type"] as? String == "relation",let catID=object(cat,"relation")["data_source_id"] as? String {
+        let categoryKey=schema["Category"] == nil ? "Category (Legacy)":"Category"
+        let cat=object(schema,categoryKey)
+        if cat["type"] as? String == "select" {properties[categoryKey]=["select":value.category.isEmpty ? NSNull():["name":value.category] as Any]}
+        else if cat["type"] as? String == "relation" {
             var relation:[JSONObject]=[]
-            if !value.category.isEmpty {
+            if !value.category.isEmpty,let id=value.notionCategoryID {
+                relation=[["id":id]]
+            } else if !value.category.isEmpty {
+                let relationSchema=object(cat,"relation")
+                var categorySourceID=relationSchema["data_source_id"] as? String
+                if categorySourceID == nil,let id=relationSchema["database_id"] as? String {
+                    let database=try await client.request(token:secret,endpoint:"/databases/\(id)")
+                    let sources=database["data_sources"] as? [JSONObject] ?? []
+                    if sources.count == 1 {categorySourceID=sources.first?["id"] as? String}
+                }
+                guard let catID=categorySourceID else{throw LVError(L("カテゴリ DB を取得できません"))}
                 let categories=try await client.pages(token:secret,id:catID)
                 let matches=categories.filter{titleOf(object($0,"properties")) == value.category}
                 guard matches.count <= 1 else{throw LVError(L("同名カテゴリが複数あります。Notionで整理してください。"))}
@@ -235,7 +266,7 @@ import CryptoKit
                 }
                 if let id=category["id"] as? String {relation=[["id":id]]}
             }
-            properties["Category"]=["relation":relation]
+            properties[categoryKey]=["relation":relation]
         }
         var body:JSONObject=["properties":properties]
         if value.emoji.count == 1 {body["icon"]=["type":"emoji","emoji":value.emoji]}

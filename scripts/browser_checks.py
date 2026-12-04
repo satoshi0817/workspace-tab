@@ -11,6 +11,7 @@ import sys
 class Fixture(BaseHTTPRequestHandler):
     flaky_icon_requests = 0
     gateway_attempts = 0
+    stalled_attempts = 0
     def do_GET(self):
         body = b'<!doctype html><title>Browser fixture</title><link rel="icon" href="/icon.png"><nav class="notion-sidebar-container">Sidebar</nav><a href="/child" target="_blank">Child</a>'
         mime = "text/html; charset=utf-8"
@@ -46,6 +47,11 @@ class Fixture(BaseHTTPRequestHandler):
             body = b'<!doctype html><title>Skeleton ready</title><body><script>setTimeout(()=>{document.body.innerHTML="<main>Ready content</main>"},700)</script></body>'
         if self.path == "/skeleton-slow":
             time.sleep(4)
+        if self.path == "/stalled-navigation":
+            Fixture.stalled_attempts += 1
+            if Fixture.stalled_attempts == 1:
+                time.sleep(4)
+            body = b'<!doctype html><title>Retry destination</title><main>Ready content</main>'
         if self.path == "/slow-page":
             body = b'<!doctype html><title>DOM ready fixture</title><img src="/slow-image">'
         if self.path == "/slow-image":

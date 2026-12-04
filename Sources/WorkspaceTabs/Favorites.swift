@@ -21,6 +21,24 @@ extension BrowserStore {
         return workspace(link.workspaceID)
     }
     var favorites: [FavoriteLink] { session.favorites ?? [] }
+    func pageFavoriteURL(_ page:BrowserPage)->String? {
+        guard page.isStartPage != true,let url=BrowserAddress.url(page.url),url.host != nil else{return nil}
+        return BrowserAddress.savedURL(url)
+    }
+    func pageFavorite(url:String,workspaceID:UUID,sourceID:String?)->FavoriteLink? {
+        favorites.first {
+            $0.url == url && $0.notionSourceID == sourceID && favoriteWorkspace($0)?.id == workspaceID
+        }
+    }
+    @discardableResult func savePageFavorite(_ ref:PageReference,sourceID:String?,category:Category?=nil)->Bool {
+        guard let page=page(ref),let url=pageFavoriteURL(page) else{return false}
+        if pageFavorite(url:url,workspaceID:ref.workspaceID,sourceID:sourceID) != nil {return true}
+        var link=FavoriteLink(title:page.displayTitle,url:url,workspaceID:ref.workspaceID)
+        link.notionSourceID=sourceID
+        link.category=category?.name ?? ""
+        link.notionCategoryID=category?.id
+        return saveFavorite(link)
+    }
     func prepareFavorite(workspaceID: UUID, pageID: UUID) {
         guard let page = page(PageReference(workspaceID: workspaceID, pageID: pageID)) else { return }
         window?.makeKeyAndOrderFront(nil)
@@ -60,6 +78,54 @@ extension BrowserStore {
         else { _ = addPage(to: workspace.id, url: target) }
         favoritesPresented = false
         return true
+    }
+}
+
+struct PageFavoriteButton:View {
+    @ObservedObject var store:BrowserStore
+    @ObservedObject var notion:NotionLibrary
+    let ref:PageReference
+    let url:String
+
+    var body:some View {
+        let sources=notion.state.enabled ? notion.state.sources:[]
+        let saved=store.pageFavorite(url:url,workspaceID:ref.workspaceID,sourceID:sources.first?.id) != nil
+        Group {
+            if !sources.isEmpty {
+                Menu {
+                    if sources.count == 1,let source=sources.first {
+                        categoryButtons(source)
+                    } else {
+                        ForEach(sources) {source in
+                            Menu(source.title) {categoryButtons(source)}
+                        }
+                    }
+                    Divider()
+                    Button(L("内蔵（このMac）")) {store.savePageFavorite(ref,sourceID:nil)}
+                        .disabled(store.pageFavorite(url:url,workspaceID:ref.workspaceID,sourceID:nil) != nil)
+                } label:{
+                    let hasFavorite=sources.contains {store.pageFavorite(url:url,workspaceID:ref.workspaceID,sourceID:$0.id) != nil}
+                    icon(saved:hasFavorite)
+                }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            } else {
+                Button {store.savePageFavorite(ref,sourceID:sources.first?.id)} label:{icon(saved:saved)}
+                    .disabled(saved)
+            }
+        }.help(L("このページをお気に入りに追加")).accessibilityLabel(L("このページをお気に入りに追加"))
+    }
+    private func categoryButtons(_ source:LVSource)->some View {
+        let categories=notion.state.cache?.sources.first{$0.id == source.id}?.categories ?? []
+        let choices=sortedCategories(categories).filter{!$0.name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty}
+        return Group {
+            Button(L("未分類")) {store.savePageFavorite(ref,sourceID:source.id)}
+            ForEach(choices,id:\.key) {category in
+                Button(category.name) {store.savePageFavorite(ref,sourceID:source.id,category:category)}
+            }
+        }.disabled(store.pageFavorite(url:url,workspaceID:ref.workspaceID,sourceID:source.id) != nil)
+    }
+    private func icon(saved:Bool)->some View {
+        Image(systemName:saved ? "star.fill":"star")
+            .frame(width:BrowserLayout.control,height:BrowserLayout.control)
     }
 }
 
@@ -106,6 +172,7 @@ extension BrowserStore {
 struct FavoritesLauncher: View {
     @ObservedObject private var localization = AppLocalization.shared
     @ObservedObject var store: BrowserStore
+    @ObservedObject var notion: NotionLibrary
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
     @State private var category:String? = nil
@@ -134,6 +201,18 @@ struct FavoritesLauncher: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text(L("お気に入り")).font(.title2.weight(.semibold)); Spacer()
+                if !notion.state.sources.isEmpty {
+                    Menu(L("お気に入りDBを開く")) {
+                        ForEach(notion.state.sources) {source in
+                            Button(source.title) {
+                                Task {
+                                    do {NSWorkspace.shared.open(try await notion.favoriteDatabaseURL(source))}
+                                    catch {store.notify(error.localizedDescription,isError:true)}
+                                }
+                            }
+                        }
+                    }.fixedSize()
+                }
                 Button(L("追加…")) { draft = FavoriteLink(title: "", url: "", workspaceID: store.session.selectedWorkspaceID ?? UUID()) }.disabled(store.session.workspaces.isEmpty)
                 Button(L("閉じる")) { dismiss() }.keyboardShortcut(.cancelAction)
             }
@@ -149,7 +228,7 @@ struct FavoritesLauncher: View {
             if links.isEmpty {
                 VStack(spacing: 8) {
                     Text(store.favorites.isEmpty ? L("お気に入りを追加してください") : L("一致するお気に入りはありません"))
-                    Text(L("URL欄の星ボタンから、開いているページも登録できます。")).font(.caption).foregroundStyle(.secondary)
+                    Text(L("右上の星ボタンから、開いているページも登録できます。")).font(.caption).foregroundStyle(.secondary)
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 List(selection: $selection) {
@@ -238,7 +317,7 @@ struct FavoriteEditor: View {
             Text(L("お気に入りを編集")).font(.title2.weight(.semibold))
             Form {
                 Picker(L("保存先"),selection:Binding(get:{draft.notionSourceID ?? ""},set:{value in
-                    draft.notionSourceID=value.isEmpty ? nil:value;draft.notionPageID=nil;draft.notionEditedTime=nil;draft.importKey=nil
+                    draft.notionSourceID=value.isEmpty ? nil:value;draft.notionPageID=nil;draft.notionEditedTime=nil;draft.notionCategoryID=nil;draft.importKey=nil
                 })) {
                     Text(L("内蔵（このMac）")).tag("")
                     ForEach(store.notion.state.sources){source in Text("Notion: "+source.title).tag(source.id)}
@@ -256,6 +335,7 @@ struct FavoriteEditor: View {
                 TextField(L("アイコン（絵文字・文字）"), text: $draft.emoji)
                 IconSelectionRow(store:store,file:$draft.iconFile,defaultSymbol:"link")
                 TextField(L("カテゴリ"), text: $draft.category)
+                    .onChange(of:draft.category) { _,_ in draft.notionCategoryID=nil;draft.categoryWorkspaceID=nil }
                 Text(L("Category名とアプリタブ名が一致すると、そちらを優先して開きます。同名のタブが複数ある場合は開けません。")).font(.caption).foregroundStyle(.secondary)
                 Toggle(L("ピン留め"), isOn: $draft.pinned)
             }.formStyle(.grouped)

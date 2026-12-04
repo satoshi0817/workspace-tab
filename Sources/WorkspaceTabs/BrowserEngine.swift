@@ -38,6 +38,8 @@ import WorkspaceCore
     enum LoadingState:Equatable {case none, loading, failed}
     @Published private(set) var loadingState:LoadingState = .none
     @Published private(set) var nativeLoadingPlaceholderVisible=false
+    @Published private(set) var slowLoadRetryAvailable=false
+    var slowLoadDelay:TimeInterval=20
     private(set) var needsRestore=false
     private(set) var navigationStarts=0
     private var loadingGeneration=0
@@ -96,11 +98,18 @@ import WorkspaceCore
     """#
     private func beginLoadingPlaceholder() {
         loadingTask?.cancel();loadingTask=nil;loadingGeneration += 1
-        nativeLoadingPlaceholderVisible=false;loadingState = .loading
+        nativeLoadingPlaceholderVisible=false;slowLoadRetryAvailable=false;loadingState = .loading
+        let generation=loadingGeneration
+        DispatchQueue.main.asyncAfter(deadline:.now()+slowLoadDelay) { [weak self] in
+            guard let self,!self.disposed,self.loadingGeneration == generation,
+                  self.mainGET != nil,self.loadingState != .failed,
+                  self.webView.isLoading || self.loadingState == .loading else{return}
+            self.slowLoadRetryAvailable=true
+        }
     }
     private func clearLoadingPlaceholder() {
         loadingTask?.cancel();loadingTask=nil;loadingGeneration += 1
-        nativeLoadingPlaceholderVisible=false;loadingState = .none
+        nativeLoadingPlaceholderVisible=false;slowLoadRetryAvailable=false;loadingState = .none
     }
     func prepareForDisplay() {
         guard store?.isPageSuspended(pageID) != true else{return}
@@ -120,6 +129,15 @@ import WorkspaceCore
         else if webView.url != nil {beginLoadingPlaceholder();webView.reload()}
         else {navigate(address)}
     }
+    func retrySlowLoad() {
+        guard slowLoadRetryAvailable,loadingState != .failed,
+              webView.isLoading || loadingState == .loading,let target=mainGET else{return}
+        clearPendingNotionAction()
+        stopLoading()
+        failure=nil;failedURL=nil
+        beginLoadingPlaceholder()
+        currentNavigation=webView.load(URLRequest(url:target))
+    }
     func stopLoading() {webView.stopLoading();clearLoadingPlaceholder()}
     func resumeStoredPage(_ text:String) {
         // Restoration preserves the saved login environment; link rules only
@@ -132,7 +150,8 @@ import WorkspaceCore
         guard loadingState == .loading,loadingTask == nil else{return}
         let generation=loadingGeneration
         loadingTask=Task { [weak self] in
-            for _ in 0..<60 {
+            var attempts=0
+            while true {
                 guard !Task.isCancelled,let self,!self.disposed,self.loadingGeneration == generation else{return}
                 let status=(try? await self.webView.evaluateJavaScript(Self.contentReadyScript)) as? [String:Bool]
                 guard !Task.isCancelled,!self.disposed,self.loadingGeneration == generation else{return}
@@ -142,11 +161,13 @@ import WorkspaceCore
                     self.nativeLoadingPlaceholderVisible=false;self.loadingState = .none;self.loadingTask=nil
                     return
                 }
-                try? await Task.sleep(for:.milliseconds(200))
-            }
-            // Unknown SPA layout: reveal the actual page without claiming data sync completed.
-            if let self,!self.disposed,self.loadingGeneration == generation {
-                self.nativeLoadingPlaceholderVisible=false;self.loadingState = .none;self.loadingTask=nil
+                attempts += 1
+                // Release unknown layouts, but continue watching a recognized site skeleton.
+                if attempts >= 60 && !native {
+                    self.loadingState = .none;self.loadingTask=nil
+                    return
+                }
+                try? await Task.sleep(for:.milliseconds(attempts < 60 ? 200 : 1000))
             }
         }
     }
@@ -500,10 +521,7 @@ import WorkspaceCore
             if navigationAction.targetFrame?.isMainFrame != false {expectingDownloadInterruption=true}
             decisionHandler(.download);return
         }
-        if navigationAction.targetFrame?.isMainFrame == true {
-            expectingDownloadInterruption=false
-            mainGET=navigationAction.request.httpMethod == "GET" && ["http","https"].contains(url.scheme ?? "") ? url:nil
-        }
+        if navigationAction.targetFrame?.isMainFrame == true {expectingDownloadInterruption=false}
         if navigationAction.navigationType == .linkActivated,navigationAction.targetFrame != nil,
            navigationAction.request.httpMethod == "GET",store?.routeLink(url,from:PageReference(workspaceID:workspaceID,pageID:pageID),newTab:navigationAction.modifierFlags.contains(.command)) == true {decisionHandler(.cancel);return}
         if navigationAction.navigationType == .linkActivated,
@@ -519,7 +537,12 @@ import WorkspaceCore
         if navigationAction.navigationType == .linkActivated, navigationAction.targetFrame?.isMainFrame == true,
            navigationAction.request.httpMethod == "GET",
            store?.routeNotion(url,from:PageReference(workspaceID:workspaceID,pageID:pageID)) == true {decisionHandler(.cancel);return}
-        if ["http","https","about","blob","data"].contains(scheme) { decisionHandler(.allow); return }
+        if ["http","https","about","blob","data"].contains(scheme) {
+            if navigationAction.targetFrame?.isMainFrame == true {
+                mainGET=navigationAction.request.httpMethod == "GET" && ["http","https"].contains(scheme) ? url:nil
+            }
+            decisionHandler(.allow);return
+        }
         decisionHandler(.cancel)
         let alert = NSAlert(); alert.messageText = L("外部アプリで開きますか？"); alert.informativeText = L("\(scheme) リンクを対応するアプリへ渡します。")
         alert.addButton(withTitle: L("キャンセル")); alert.addButton(withTitle: L("開く"))

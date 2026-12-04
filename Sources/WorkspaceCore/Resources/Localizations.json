@@ -1571,9 +1571,13 @@
     "en": "No matching favorites",
     "ko": "일치하는 즐겨찾기가 없습니다"
   },
-  "URL欄の星ボタンから、開いているページも登録できます。": {
-    "en": "Use the star in the URL bar to save the current page too.",
-    "ko": "URL 막대의 별 버튼으로 현재 페이지도 등록할 수 있습니다."
+  "右上の星ボタンから、開いているページも登録できます。": {
+    "en": "Use the star at the top right to save the current page.",
+    "ko": "오른쪽 상단의 별 버튼으로 현재 페이지를 등록할 수 있습니다."
+  },
+  "お気に入りDBを開く": {
+    "en": "Open Favorites Database",
+    "ko": "즐겨찾기 데이터베이스 열기"
   },
   "開く先を設定してください": {
     "en": "Choose a destination",
@@ -2590,6 +2594,10 @@
   "保存データが不正です": {
     "en": "Invalid saved data",
     "ko": "저장 데이터가 잘못되었습니다"
+  },
+  "読み込みに時間がかかっています": {
+    "en": "Loading is taking longer than expected",
+    "ko": "불러오는 데 시간이 오래 걸리고 있습니다"
   },
   "ページを読み込み中": {
     "en": "Loading page",

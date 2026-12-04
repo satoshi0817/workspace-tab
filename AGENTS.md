@@ -40,3 +40,10 @@ rtk pip list            rtk pnpm install        rtk npm run <script>
 - For debugging, use raw command without rtk prefix
 - `rtk proxy <cmd>` runs command without filtering but tracks usage
 <!-- /headroom:rtk-instructions -->
+
+## Build and install after app changes
+
+Every change to the Workspace Tabs app must be built and installed at
+`/Applications/Workspace Tabs.app` before the task is complete. Run
+`rtk proxy bash scripts/build.sh --install` and verify that the installation
+succeeded. If installation is blocked, report the specific blocker.

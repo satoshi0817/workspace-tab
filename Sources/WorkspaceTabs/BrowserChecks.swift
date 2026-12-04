@@ -279,6 +279,13 @@ import WorkspaceCore
             delayed.navigate("http://127.0.0.1:48761/")
             try await wait {delayed.loadingState == .none}
             try expect(delayed.failure == nil,"Successful retry removes the failure state and skeleton")
+            delayed.slowLoadDelay=0.25
+            delayed.navigate("http://127.0.0.1:48761/stalled-navigation")
+            try await wait {delayed.slowLoadRetryAvailable}
+            try expect(delayed.lastHTTPStatus == nil,"Retry becomes available before the stalled server sends response headers")
+            delayed.retrySlowLoad()
+            try await wait {delayed.webView.title == "Retry destination" && delayed.loadingState == .none}
+            try expect(!delayed.slowLoadRetryAvailable && delayed.failure == nil,"Retry opens the pending destination and clears the slow-load warning")
             delayed.navigate("http://127.0.0.1:48761/skeleton-slow")
             delayed.stopLoading()
             try await Task.sleep(for:.milliseconds(200))

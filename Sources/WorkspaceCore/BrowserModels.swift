@@ -93,6 +93,7 @@ public struct FavoriteLink: Codable, Identifiable, Equatable {
     public var notionSourceID:String?
     public var notionPageID:String?
     public var notionEditedTime:String?
+    public var notionCategoryID:String?
     public var id = UUID()
     public var title: String
     public var url: String

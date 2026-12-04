@@ -50,7 +50,7 @@ struct BrowserRoot: View {
                         .shadow(radius:4,y:2).padding(.bottom,20).allowsHitTesting(false)
                 }
             }
-            .sheet(isPresented: $store.favoritesPresented,onDismiss:store.restorePanelFocus) { FavoritesLauncher(store: store) }
+            .sheet(isPresented: $store.favoritesPresented,onDismiss:store.restorePanelFocus) { FavoritesLauncher(store: store,notion:store.notion) }
             .sheet(item:$store.previewFile,onDismiss:store.restorePanelFocus) {FilePreviewSheet(file:$0)}
             .sheet(item:$store.siteSettingsPage,onDismiss:store.restorePanelFocus) {SiteSettingsSheet(store:store,sites:store.sites,ref:$0)}
             .sheet(item: $store.favoriteDraft,onDismiss:store.restorePanelFocus) { draft in FavoriteEditor(store: store, draft: draft) }
@@ -233,6 +233,10 @@ struct BrowserPane: View {
                         else {store.openAccountSwitcher(PageReference(workspaceID:workspaceID,pageID:pageID))}
                     }
                     NotionAccountWatermarkToggle(monitor:engine.notionAccount,enabled:store.showsAccountEmail(pageID,in:workspaceID)) {store.toggleAccountEmail(pageID,in:workspaceID)}
+                    let ref=PageReference(workspaceID:workspaceID,pageID:pageID)
+                    if let page=store.page(ref),let url=store.pageFavoriteURL(page) {
+                        PageFavoriteButton(store:store,notion:store.notion,ref:ref,url:url)
+                    }
                     if !detached,let split=store.split,store.page(split) != nil,split.pageID != store.selectedPage?.id {
                         Button {store.setSplit(nil)} label:{
                             Image(systemName:"rectangle.split.2x1.slash").font(.system(size:11,weight:.semibold))
@@ -294,7 +298,6 @@ struct BrowserNavigation:View {
                 Button {if engine.loading {engine.stopLoading()} else {engine.webView.reload()}} label:{Image(systemName:engine.loading ? "xmark":"arrow.clockwise")}
                 TextField("URL",text:$address).textFieldStyle(.roundedBorder).focused($editing).onSubmit {engine.navigate(address);editing=false;expanded=false}
                     .onExitCommand {editing=false;expanded=false;store.window?.makeFirstResponder(engine.webView)}
-                Button {store.prepareFavorite(workspaceID: engine.workspaceID, pageID: engine.pageID)} label:{Image(systemName:"star")}.help(L("このページをお気に入りに追加")).accessibilityLabel(L("このページをお気に入りに追加"))
                 if let workspace=store.workspace(engine.workspaceID) {
                     Menu {
                         Toggle(L("Notionのサイドバーを着色"),isOn:Binding(get:{store.workspace(workspace.id)?.cssEnabled ?? false},set:{var w=store.workspace(workspace.id)!;w.cssEnabled=$0;store.updateWorkspace(w)}))
@@ -421,6 +424,15 @@ struct BrowserSurface:View {
                                             workspace:store.workspace(engine.workspaceID))
                             .allowsHitTesting(false)
                     }
+                }
+                if engine.slowLoadRetryAvailable && engine.loadingState != .failed &&
+                    (engine.loading || engine.loadingState == .loading) {
+                    HStack(spacing:8) {
+                        Text(L("読み込みに時間がかかっています")).font(.caption)
+                        Button(L("再試行")) {engine.retrySlowLoad()}.buttonStyle(.bordered)
+                    }.padding(.horizontal,16).padding(.vertical,10)
+                        .background(.regularMaterial,in:Capsule()).padding(.bottom,24)
+                } else if engine.loadingState == .loading {
                     HStack(spacing:8) {
                         ProgressView().controlSize(.small)
                         Text(L("読み込み直しています"))

@@ -192,7 +192,8 @@ actor NotionClient: NotionRequesting {
                     guard let url = object(p, "URL")["url"] as? String, !url.isEmpty, let id = row["id"] as? String else { continue }
                     var category: Category?
                     if categoryProperty["type"] as? String == "relation" {
-                        let value = object(p, "Category"); let ids = value["relation"] as? [JSONObject] ?? []
+                        let value = p["Category"] as? JSONObject ?? object(p,"Category (Legacy)")
+                        let ids = value["relation"] as? [JSONObject] ?? []
                         guard ids.count <= 1, value["has_more"] as? Bool != true else { throw LVError(L("「\(titleOf(p))」のカテゴリは1件にしてください")) }
                         if let cid = ids.first?["id"] as? String {
                             guard let found = categories.first(where: { $0.id == cid }) else { throw LVError(L("カテゴリ DB のアクセス権を確認してください")) }; category = found
